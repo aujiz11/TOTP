@@ -30,3 +30,7 @@
 # CMake presets and local overrides
 /build/
 /CMakeUserPresets.json
+
+dependencies/
+sampctl_build_file.inc 
+pawn.lock
