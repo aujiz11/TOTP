@@ -33,6 +33,37 @@ const AMX_NATIVE_INFO PluginNatives[] = {
 };
 
 namespace {
+    cell region_end(AMX* amx, cell address)
+    {
+        if (!amx || (!amx->data && !amx->base) || !ComponentRuntime::address_api_available() ||
+            address < 0 || address % sizeof(cell) != 0 ||
+            amx->hea < 0 || amx->stk < amx->hea || amx->stp < amx->stk || amx->stp <= 0 ||
+            amx->hea % sizeof(cell) != 0 || amx->stk % sizeof(cell) != 0 || amx->stp % sizeof(cell) != 0) 
+        {
+            return 0;
+        }
+        return address < amx->hea ? amx->hea : address >= amx->stk ? amx->stp : 0;
+    }
+
+    bool region(AMX* amx, cell address, std::uint64_t cells)
+    {
+        if (cells == 0) return false;
+        const cell end = region_end(amx, address);
+        return end != 0 && end > address && cells <= static_cast<std::uint64_t>(end - address) / sizeof(cell);
+    }
+
+    cell* resolve(AMX* amx, cell address)
+    {
+        cell* pointer = nullptr;
+        if (!region(amx, address, 1) || ComponentRuntime::get_address(amx, address, &pointer) != AMX_ERR_NONE ||
+            !pointer || reinterpret_cast<std::uintptr_t>(pointer) % alignof(cell) != 0) return nullptr;
+        
+        if (amx->data && reinterpret_cast<std::uintptr_t>(pointer) !=
+            reinterpret_cast<std::uintptr_t>(amx->data) + static_cast<ucell>(address)) return nullptr;
+        
+            return pointer;
+    }
+
 	struct LegacySecretBuffer {
 		char text[base32::max_encoded_bytes + 1]{};
 		crypto::ScopedCleanse cleanup{text, sizeof(text)};
@@ -40,27 +71,16 @@ namespace {
 
 	bool read_legacy_secret(AMX* amx, cell address, LegacySecretBuffer& secret)
 	{
-		if (!amx || (!amx->data && !amx->base) || !ComponentRuntime::address_api_available() ||
-			address < 0 || address % sizeof(cell) != 0 ||
-			amx->hea < 0 || amx->stk < amx->hea || amx->stp < amx->stk ||
-			amx->stp <= 0 || amx->hea % sizeof(cell) != 0 ||
-			amx->stk % sizeof(cell) != 0 || amx->stp % sizeof(cell) != 0) return false;
-
-		// Read only within the starting live heap/data or stack region, never the gap.
-		const cell end = address < amx->hea ? amx->hea : address >= amx->stk ? amx->stp : 0;
-		if (end <= address) return false;
+		const cell end = region_end(amx, address);
+		if (end == 0 || end <= address) return false;
 
 		bool packed = false;
 		std::size_t length = 0;
 
 		for (std::uint64_t offset = static_cast<ucell>(address); offset + sizeof(cell) <= static_cast<ucell>(end); offset += sizeof(cell))
 		{
-			cell* physical = nullptr;
-			if (ComponentRuntime::get_address(amx, static_cast<cell>(offset), &physical) != AMX_ERR_NONE || !physical ||
-				reinterpret_cast<std::uintptr_t>(physical) % alignof(cell) != 0) return false;
-
-			if (amx->data && reinterpret_cast<std::uintptr_t>(physical) !=
-				reinterpret_cast<std::uintptr_t>(amx->data) + offset) return false;
+			cell* physical = resolve(amx, static_cast<cell>(offset));
+			if (!physical) return false;
 
 			const ucell value = static_cast<ucell>(*physical);
 			if (offset == static_cast<ucell>(address)) {
@@ -78,26 +98,6 @@ namespace {
 		}
 		return false;
 	}
-
-    bool region(AMX* amx, cell address, std::uint64_t cells)
-    {
-        if (!amx || (!amx->data && !amx->base) || !ComponentRuntime::address_api_available() ||
-            address < 0 || address % sizeof(cell) != 0 || cells == 0 ||
-            amx->hea < 0 || amx->stk < amx->hea || amx->stp < amx->stk || amx->stp <= 0 ||
-            amx->hea % sizeof(cell) != 0 || amx->stk % sizeof(cell) != 0 || amx->stp % sizeof(cell) != 0) return false;
-        const cell end = address < amx->hea ? amx->hea : address >= amx->stk ? amx->stp : 0;
-        return end > address && cells <= static_cast<std::uint64_t>(end - address) / sizeof(cell);
-    }
-
-    cell* resolve(AMX* amx, cell address)
-    {
-        cell* pointer = nullptr;
-        if (!region(amx, address, 1) || ComponentRuntime::get_address(amx, address, &pointer) != AMX_ERR_NONE ||
-            !pointer || reinterpret_cast<std::uintptr_t>(pointer) % alignof(cell) != 0) return nullptr;
-        if (amx->data && reinterpret_cast<std::uintptr_t>(pointer) !=
-            reinterpret_cast<std::uintptr_t>(amx->data) + static_cast<ucell>(address)) return nullptr;
-        return pointer;
-    }
 
     bool overlap(std::uint64_t a, std::uint64_t a_length, std::uint64_t b, std::uint64_t b_length)
     {
